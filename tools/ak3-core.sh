@@ -315,6 +315,11 @@ flash_boot() {
     mkbootimg --kernel $kernel --ramdisk $ramdisk --cmdline "$cmdline" --base $base --pagesize $pagesize --kernel_offset $kernel_offset --ramdisk_offset $ramdisk_offset --tags_offset "$tags_offset" $dt --output $AKHOME/boot-new.img;
   else
     [ "$kernel" ] && cp -f $kernel kernel;
+    # magiskboot falsely splits a raw 6.18 Image at an embedded FDT; repacking that tail would append stock bytes
+    if [ "$kernel" -a -f kernel_dtb ] && [ "$(dd if=kernel bs=1 skip=56 count=4 2>/dev/null)" == "ARMd" ]; then
+      ui_print " " "Dropping kernel_dtb split from the stock raw Image";
+      rm -f kernel_dtb;
+    fi;
     [ "$ramdisk" ] && cp -f $ramdisk ramdisk.cpio;
     [ "$dt" -a -f extra ] && cp -f $dt extra;
     for i in dtb recovery_dtbo; do
