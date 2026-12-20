@@ -1206,6 +1206,20 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 6\.1\.[0-9]+-an
   if [ "$uni_zip_vendor" = QC ] && echo "$uni_compat" | grep -q '^qcom,blair'; then
     abort "  -> Nord CE4 Lite (sm6375) is not supported by this kernel. Abort."
   fi
+  # MediaTek firmware below 6.1.157 (e.g. Nord CE6 Lite on .134) orders the task_struct
+  # scheduler slots differently. The firmware's own modules give its sublevel even under a custom kernel.
+  if [ "$uni_zip_vendor" = MTK ]; then
+    uni_sub=
+    for uni_ko in /vendor_dlkm/lib/modules/*.ko /vendor/lib/modules/*.ko; do
+      [ -f "$uni_ko" ] || continue
+      uni_sub=$(strings "$uni_ko" 2>/dev/null | grep -m1 -oE 'vermagic=6\.1\.[0-9]+' | cut -d. -f3)
+      [ -n "$uni_sub" ] && break
+    done
+    [ -n "$uni_sub" ] || uni_sub=$(strings "$BLOCK" 2>/dev/null | grep -m1 -oE 'Linux version 6\.1\.[0-9]+' | cut -d. -f3)
+    [ -n "$uni_sub" ] || abort "  -> ERROR: cannot read this phone's 6.1 firmware version. Abort."
+    ui_print "  -> 6.1 firmware: 6.1.$uni_sub (needs 6.1.157 or newer)"
+    [ "$uni_sub" -ge 157 ] || abort "  -> This MediaTek firmware runs 6.1.$uni_sub; this kernel needs 6.1.157 or newer firmware (e.g. not Nord CE6 Lite). Abort."
+  fi
 fi
 
 do_check_boot_version;
