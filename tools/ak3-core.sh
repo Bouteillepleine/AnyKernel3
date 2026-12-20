@@ -1044,6 +1044,10 @@ do_check_boot_version() {
   fi
 
   # Check 2: kernel version Image must be >= Device
+  if [ -n "$uni_allow_dev_kver" ] && [ "$dev_kver" = "$uni_allow_dev_kver" ]; then
+    ui_print "  -> Kernel version: $new_kver on $dev_kver firmware, allowed for this kernel"
+    return 0
+  fi
   if ! version_ge "$new_kver" "$dev_kver"; then
     abort "  -> MISMATCH Kernel version: Image=$new_kver < Device=$dev_kver. Abort."
   fi
@@ -1219,6 +1223,8 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 6\.1\.[0-9]+-an
     [ -n "$uni_sub" ] || abort "  -> ERROR: cannot read this phone's 6.1 firmware version. Abort."
     ui_print "  -> 6.1 firmware: 6.1.$uni_sub (needs 6.1.157 or newer)"
     [ "$uni_sub" -ge 157 ] || abort "  -> This MediaTek firmware runs 6.1.$uni_sub; this kernel needs 6.1.157 or newer firmware (e.g. not Nord CE6 Lite). Abort."
+    # Nord CE5 A17 IN runs 6.1.172; this kernel carries the .172 module exports it needs.
+    if [ "$uni_sub" = 172 ]; then uni_allow_dev_kver=6.1.172; fi
   fi
 fi
 
