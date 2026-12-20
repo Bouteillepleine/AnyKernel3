@@ -1189,4 +1189,23 @@ if [ -n "$uni_img_gen" ]; then
   grep -qw paca /proc/cpuinfo || abort "  -> This CPU lacks pointer authentication (paca); this kernel is built for Oryon-class cores and would not boot (e.g. Pad Lite). Abort."
 fi
 
+# Universal 6.1 guard. The Qualcomm and MediaTek 6.1 kernels both report android14-6.1, but their
+# page flags and scheduler structs differ, and the Qualcomm one does not fit the Nord CE4 Lite (sm6375).
+# The zip's vendor comes from its model file, the phone's from its device tree.
+if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 6\.1\.[0-9]+-android14'; then
+  uni_compat=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null)
+  case "$uni_compat" in
+    *mediatek,*) uni_dev_vendor=MTK ;;
+    *qcom,*) uni_dev_vendor=QC ;;
+    *) abort "  -> ERROR: cannot read this phone's SoC vendor (/proc/device-tree/compatible). Abort." ;;
+  esac
+  uni_zip_vendor=QC
+  ls "$AKHOME"/*-MTK_A1*.txt >/dev/null 2>&1 && uni_zip_vendor=MTK
+  ui_print "  -> 6.1 SoC vendor: zip=$uni_zip_vendor | phone=$uni_dev_vendor"
+  [ "$uni_zip_vendor" = "$uni_dev_vendor" ] || abort "  -> MISMATCH SoC vendor: this is the $uni_zip_vendor 6.1 kernel, the phone is $uni_dev_vendor. Abort."
+  if [ "$uni_zip_vendor" = QC ] && echo "$uni_compat" | grep -q '^qcom,blair'; then
+    abort "  -> Nord CE4 Lite (sm6375) is not supported by this kernel. Abort."
+  fi
+fi
+
 do_check_boot_version;
