@@ -1193,6 +1193,18 @@ if [ -n "$uni_img_gen" ]; then
   grep -qw paca /proc/cpuinfo || abort "  -> This CPU lacks pointer authentication (paca); this kernel is built for Oryon-class cores and would not boot (e.g. Pad Lite). Abort."
 fi
 
+# Sublevel of the phone's firmware kernel (uni_fw_sub 6.1 -> 157), read from its vendor modules.
+uni_fw_sub() {
+  local v=$(echo "$1" | sed 's/\./\\./g') ko s=
+  for ko in /vendor_dlkm/lib/modules/*.ko /vendor/lib/modules/*.ko; do
+    [ -f "$ko" ] || continue
+    s=$(strings "$ko" 2>/dev/null | grep -m1 -oE "vermagic=$v\.[0-9]+" | cut -d. -f3)
+    [ -n "$s" ] && break
+  done
+  [ -n "$s" ] || s=$(strings "$BLOCK" 2>/dev/null | grep -m1 -oE "Linux version $v\.[0-9]+" | cut -d. -f3)
+  echo "$s"
+}
+
 # Universal 6.1 guard. The Qualcomm and MediaTek 6.1 kernels both report android14-6.1, but their
 # page flags and scheduler structs differ, and the Qualcomm one does not fit the Nord CE4 Lite (sm6375).
 # The zip's vendor comes from its model file, the phone's from its device tree.
@@ -1210,21 +1222,22 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 6\.1\.[0-9]+-an
   if [ "$uni_zip_vendor" = QC ] && echo "$uni_compat" | grep -q '^qcom,blair'; then
     abort "  -> Nord CE4 Lite (sm6375) is not supported by this kernel. Abort."
   fi
+  # The firmware's own modules give its sublevel even under a custom kernel.
+  uni_sub=$(uni_fw_sub 6.1)
+  [ -n "$uni_sub" ] || abort "  -> ERROR: cannot read this phone's 6.1 firmware version. Abort."
   # MediaTek firmware below 6.1.157 (e.g. Nord CE6 Lite on .134) orders the task_struct
-  # scheduler slots differently. The firmware's own modules give its sublevel even under a custom kernel.
+  # scheduler slots differently.
   if [ "$uni_zip_vendor" = MTK ]; then
-    uni_sub=
-    for uni_ko in /vendor_dlkm/lib/modules/*.ko /vendor/lib/modules/*.ko; do
-      [ -f "$uni_ko" ] || continue
-      uni_sub=$(strings "$uni_ko" 2>/dev/null | grep -m1 -oE 'vermagic=6\.1\.[0-9]+' | cut -d. -f3)
-      [ -n "$uni_sub" ] && break
-    done
-    [ -n "$uni_sub" ] || uni_sub=$(strings "$BLOCK" 2>/dev/null | grep -m1 -oE 'Linux version 6\.1\.[0-9]+' | cut -d. -f3)
-    [ -n "$uni_sub" ] || abort "  -> ERROR: cannot read this phone's 6.1 firmware version. Abort."
     ui_print "  -> 6.1 firmware: 6.1.$uni_sub (needs 6.1.157 or newer)"
     [ "$uni_sub" -ge 157 ] || abort "  -> This MediaTek firmware runs 6.1.$uni_sub; this kernel needs 6.1.157 or newer firmware (e.g. not Nord CE6 Lite). Abort."
     # Nord CE5 A17 IN runs 6.1.172; this kernel carries the .172 module exports it needs.
     if [ "$uni_sub" = 172 ]; then uni_allow_dev_kver=6.1.172; fi
+  fi
+  # Qualcomm firmware below 6.1.118 (A14 and early A15) loads a first-stage binder module that
+  # needs vendor hooks this kernel lacks, and some of it uses other page flags.
+  if [ "$uni_zip_vendor" = QC ]; then
+    ui_print "  -> 6.1 firmware: 6.1.$uni_sub (needs 6.1.118 or newer)"
+    [ "$uni_sub" -ge 118 ] || abort "  -> This firmware runs 6.1.$uni_sub; this kernel needs 6.1.118 or newer firmware. Update the phone first. Abort."
   fi
 fi
 
@@ -1232,6 +1245,13 @@ fi
 if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.15\.[0-9]+-android13'; then
   if grep -qa 'mediatek,' /proc/device-tree/compatible 2>/dev/null; then
     abort "  -> This is the Snapdragon 5.15 kernel and the phone is MediaTek. Abort."
+  fi
+  # Nord CE4 (crow) A14 firmware (5.15.123) places PG_protect at another page flag.
+  if tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -q '^qcom,crow'; then
+    uni_sub=$(uni_fw_sub 5.15)
+    [ -n "$uni_sub" ] || abort "  -> ERROR: cannot read this phone's 5.15 firmware version. Abort."
+    ui_print "  -> 5.15 firmware: 5.15.$uni_sub (Nord CE4 needs 5.15.149 or newer)"
+    [ "$uni_sub" -ge 149 ] || abort "  -> This Nord CE4 firmware runs 5.15.$uni_sub; this kernel needs 5.15.149 or newer firmware. Update the phone first. Abort."
   fi
 fi
 
