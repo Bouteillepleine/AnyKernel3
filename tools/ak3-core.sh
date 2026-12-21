@@ -1228,4 +1228,11 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 6\.1\.[0-9]+-an
   fi
 fi
 
+# Universal 5.15 guard. The 5.15 kernel is the Snapdragon build; MediaTek 5.15 phones (Nord N6, OPPO A6 Pro) need their own.
+if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.15\.[0-9]+-android13'; then
+  if grep -qa 'mediatek,' /proc/device-tree/compatible 2>/dev/null; then
+    abort "  -> This is the Snapdragon 5.15 kernel and the phone is MediaTek. Abort."
+  fi
+fi
+
 do_check_boot_version;
