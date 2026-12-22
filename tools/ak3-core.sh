@@ -1241,17 +1241,17 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 6\.1\.[0-9]+-an
   fi
 fi
 
-# Universal 5.15 guard. The 5.15 kernel is the Snapdragon build; MediaTek 5.15 phones (Nord N6, OPPO A6 Pro) need their own.
+# Universal 5.15 guard. The 5.15 kernel is the Snapdragon build; MediaTek (Nord N6, OPPO A6 Pro) and Unisoc phones need their own.
 if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.15\.[0-9]+-android13'; then
-  if grep -qa 'mediatek,' /proc/device-tree/compatible 2>/dev/null; then
-    abort "  -> This is the Snapdragon 5.15 kernel and the phone is MediaTek. Abort."
+  if ! tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -q '^qcom,'; then
+    abort "  -> This is the Snapdragon 5.15 kernel and the phone does not report a Snapdragon chip. Abort."
   fi
-  # Nord CE4 (crow) A14 firmware (5.15.123) places PG_protect at another page flag.
+  # Nord CE4 and OPPO K12 (crow) A14 firmware (5.15.123) places PG_protect at another page flag.
   if tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -q '^qcom,crow'; then
     uni_sub=$(uni_fw_sub 5.15)
     [ -n "$uni_sub" ] || abort "  -> ERROR: cannot read this phone's 5.15 firmware version. Abort."
-    ui_print "  -> 5.15 firmware: 5.15.$uni_sub (Nord CE4 needs 5.15.149 or newer)"
-    [ "$uni_sub" -ge 149 ] || abort "  -> This Nord CE4 firmware runs 5.15.$uni_sub; this kernel needs 5.15.149 or newer firmware. Update the phone first. Abort."
+    ui_print "  -> 5.15 firmware: 5.15.$uni_sub (needs 5.15.149 or newer)"
+    [ "$uni_sub" -ge 149 ] || abort "  -> This firmware runs 5.15.$uni_sub; this kernel needs 5.15.149 or newer firmware. Update the phone first. Abort."
   fi
 fi
 
