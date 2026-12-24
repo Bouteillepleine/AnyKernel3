@@ -442,6 +442,8 @@ flash_boot() {
     abort "No repacked image found to flash. Aborting...";
   elif [ "$(wc -c < boot-new.img)" -gt "$(wc -c < boot.img)" ]; then
     abort "New image larger than target partition. Aborting...";
+  elif [ "$(tail -c 64 boot.img | head -c 4)" == "AVBf" ] && [ "$(wc -c < boot-new.img)" != "$(wc -c < boot.img)" ]; then
+    abort "Repacked image is incomplete, nothing was flashed. Free up storage and try again. Aborting...";
   fi;
   blockdev --setrw $BLOCK 2>/dev/null;
   if [ -f "$BIN/flash_erase" -a -f "$BIN/nandwrite" ]; then
@@ -455,6 +457,13 @@ flash_boot() {
   fi;
   if [ $? != 0 ]; then
     abort "Flashing image failed. Aborting...";
+  fi;
+  # storage can report a write error after dd has finished, so read the image back
+  if [ "$CUSTOMDD" == "bs=1048576" ]; then
+    blockdev --flushbufs $BLOCK 2>/dev/null;
+    if ! head -c $(wc -c < boot-new.img) $BLOCK | cmp -s - boot-new.img; then
+      abort "Partition was not written correctly. Do not reboot, flash again. Aborting...";
+    fi;
   fi;
 }
 
