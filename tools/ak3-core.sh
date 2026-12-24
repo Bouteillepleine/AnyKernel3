@@ -964,23 +964,29 @@ setup_ak() {
   type ${name}_attributes >/dev/null 2>&1 && ${name}_attributes;
 }
 ###
+# Unpacks the kernel of a boot image (or a bare compressed kernel) to $AKHOME/uni_kernel
+uni_unpack_kernel() {
+  local d="$AKHOME/uni_boot"
+  rm -rf "$d" "$AKHOME/uni_kernel"; mkdir -p "$d"
+  (cd "$d" && dd if="$1" of=b.img bs=1048576 && { magiskboot unpack b.img; [ -f kernel ] || magiskboot decompress b.img kernel; }) >/dev/null 2>&1
+  [ -f "$d/kernel" ] && mv -f "$d/kernel" "$AKHOME/uni_kernel"
+  rm -rf "$d"
+}
+
 # Kernel version extraction function from kernel files (raw or compressed)
 # Returns only X.X.X-androidYY, discards everything else
 extract_kernel_version() {
   local target="$1"
-  local ver_str tmpfile
+  local ver_str
 
   # Attempt 1: raw (direct strings) - single grep extracts X.X.X-androidYY directly
   ver_str=$(strings "$target" 2>/dev/null | grep -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+-android[0-9]+' -m1 | cut -d' ' -f3)
 
-  # Attempt 2: compressed kernel → magiskboot decompress then strings
+  # Attempt 2: compressed kernel (MediaTek), unpack it first
   if [ -z "$ver_str" ]; then
-    tmpfile="${target}_ak3decomp"
-    magiskboot decompress "$target" "$tmpfile" 2>/dev/null
-    if [ -f "$tmpfile" ]; then
-      ver_str=$(strings "$tmpfile" 2>/dev/null | grep -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+-android[0-9]+' -m1 | cut -d' ' -f3)
-      rm -f "$tmpfile"
-    fi
+    uni_unpack_kernel "$target"
+    ver_str=$(strings "$AKHOME/uni_kernel" 2>/dev/null | grep -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+-android[0-9]+' -m1 | cut -d' ' -f3)
+    rm -f "$AKHOME/uni_kernel"
   fi
 
   echo "$ver_str"
@@ -1181,7 +1187,7 @@ uni_img_gen=$(uni_gen_of "$AKHOME/Image" "$uni_ver")
 if [ -n "$uni_img_gen" ]; then
   uni_dev_gen=$(uni_gen_of "$BLOCK" "$uni_ver")
   if [ -z "$uni_dev_gen" ]; then
-    magiskboot decompress "$BLOCK" "$AKHOME/uni_kernel" >/dev/null 2>&1
+    uni_unpack_kernel "$BLOCK"
     uni_dev_gen=$(uni_gen_of "$AKHOME/uni_kernel" "$uni_ver")
     rm -f "$AKHOME/uni_kernel"
   fi
@@ -1244,6 +1250,12 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 6\.1\.[0-9]+-an
     [ "$uni_sub" -ge 157 ] || abort "  -> This MediaTek firmware runs 6.1.$uni_sub; this kernel needs 6.1.157 or newer firmware (e.g. not Nord CE6 Lite). Abort."
     # Nord CE5 A17 IN runs 6.1.172; this kernel carries the .172 module exports it needs.
     if [ "$uni_sub" = 172 ]; then uni_allow_dev_kver=6.1.172; fi
+    # Realme 16 Pro on 6.1.172: a first-stage module needs three workqueue exports. A name found once is only
+    # in the debug info, found twice it is exported.
+    if grep -qx 'oplus_wq_dynamic_priority\.ko' "$AKHOME/uni_vb.txt" &&
+       [ "$(strings "$AKHOME/Image" | grep -cxE '(alloc|apply|free)_workqueue_attrs')" -lt 6 ]; then
+      abort "  -> This phone does not start with this kernel on its current firmware (e.g. Realme 16 Pro on 6.1.172). Nothing was changed. Abort."
+    fi
   fi
   # Qualcomm firmware below 6.1.118 (A14 and early A15) loads a first-stage binder module that
   # needs vendor hooks this kernel lacks, and some of it uses other page flags.
@@ -1267,5 +1279,32 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.15\.[0-9]+-a
   fi
 fi
 
+uni_compat=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null)
+uni_oplus=
+if grep -qE 'oplus_[^/]*\.ko$' "$AKHOME/uni_vb.txt" || ls /vendor_dlkm/lib/modules/oplus_*.ko /vendor/lib/modules/oplus_*.ko 2>/dev/null | grep -q .; then uni_oplus=1; fi
+uni_raw=$(strings "$BLOCK" 2>/dev/null | grep -m1 -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+-android[0-9]+')
+
+# Phones with a compressed kernel in boot: only our brands. Pixel, Samsung, Xiaomi and others stay refused.
+[ -n "$uni_raw" ] || [ -n "$uni_oplus" ] || abort "  -> ERROR: cannot confirm that this is a OnePlus, OPPO or Realme phone. Abort."
+
+# Universal 5.10 guard.
+if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.10\.[0-9]+-android12'; then
+  # The stock MediaTek 5.10 kernels write /data with 48-byte f2fs inode extras; ours reads 36 at most.
+  case "$uni_compat" in
+    *mediatek,*) abort "  -> This kernel cannot read the data on MediaTek phones, Android would not start. Nothing was changed. Abort." ;;
+    *qcom,*) ;;
+    *) [ -n "$uni_raw" ] || abort "  -> ERROR: cannot read this phone's chip (/proc/device-tree/compatible). Abort." ;;
+  esac
+fi
+
+if do_check_boot_version; then
+  case "$uni_compat" in
+    *mediatek,*)
+      uni_chip=$(echo "$uni_compat" | grep -m1 -oiE 'mediatek,mt[0-9]+' | cut -d, -f2)
+      ui_print "  -> WARNING: nobody has tested this kernel on this chip yet (${uni_chip:-MediaTek}). The phone may not start."
+      ui_print "  -> If it does not: fastboot flash boot with your stock boot.img. Do not wipe data."
+    ;;
+    *) [ -n "$uni_oplus" ] || ui_print "  -> WARNING: this does not look like a OnePlus, OPPO or Realme phone. This kernel is not made for it and may not start." ;;
+  esac
+fi
 rm -rf "$AKHOME/uni_vb" "$AKHOME/uni_vb.txt"
-do_check_boot_version;
