@@ -1101,7 +1101,7 @@ handle_input() {
     ui_print "Waiting for key release... (Auto-timeout in $TIMEOUT_LIMIT seconds)"
     KEY_RESULT="TIMEOUT"
 
-    rm -f /tmp/ak3_hit_*
+    rm -f $AKHOME/ak3_hit_*
 
     local pids=""
     for dev in $VOLUME_DEVS; do
@@ -1110,8 +1110,8 @@ handle_input() {
             getevent "$dev" 2>/dev/null | while read -r r_type r_code r_val; do
                 if [ "$r_type" = "0001" ] && [ "$r_val" = "00000000" ]; then
                     case "$r_code" in
-                        0073|73) echo "up" > "/tmp/ak3_hit_${node_num}"; break ;;
-                        0072|72) echo "down" > "/tmp/ak3_hit_${node_num}"; break ;;
+                        0073|73) echo "up" > "$AKHOME/ak3_hit_${node_num}"; break ;;
+                        0072|72) echo "down" > "$AKHOME/ak3_hit_${node_num}"; break ;;
                     esac
                 fi
             done
@@ -1127,7 +1127,7 @@ handle_input() {
 
         for dev in $VOLUME_DEVS; do
             local node_num="${dev##*event}"
-            local hit_file="/tmp/ak3_hit_${node_num}"
+            local hit_file="$AKHOME/ak3_hit_${node_num}"
 
             if [ -f "$hit_file" ]; then
                 local click_type=$(cat "$hit_file")
@@ -1147,11 +1147,11 @@ handle_input() {
         sleep 0.05
     done
 
-    echo "$KEY_RESULT" > /tmp/ak3_key_result
+    echo "$KEY_RESULT" > $AKHOME/ak3_key_result
     {
         kill -9 $pids 2>/dev/null
         killall -9 getevent 2>/dev/null
-        rm -f /tmp/ak3_hit_*
+        rm -f $AKHOME/ak3_hit_*
     } >/dev/null 2>&1
 }
 
