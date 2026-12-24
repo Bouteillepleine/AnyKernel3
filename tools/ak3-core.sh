@@ -1306,7 +1306,36 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.10\.[0-9]+-a
   done
 fi
 
+# New firmware can keep the kernel version and still need hooks an older zip lacks. A first-stage module that does
+# not load stops the boot; one from the recovery list only stops recovery and fastbootd.
+uni_check_hooks() {
+  local miss l d f k n=0 all= normal=
+  strings "$AKHOME/Image" | grep -xE '__tracepoint_android_[a-z0-9_]+' > "$AKHOME/uni_hooks"
+  [ -s "$AKHOME/uni_hooks" ] || return 0
+  sed -n 's/^__tpstrtab_android_/__tracepoint_android_/p' "$AKHOME/uni_vb.txt" >> "$AKHOME/uni_hooks"
+  miss=$(grep -xE '__tracepoint_android_[a-z0-9_]+' "$AKHOME/uni_vb.txt" | sort -u | grep -vxFf "$AKHOME/uni_hooks")
+  [ -n "$miss" ] || return 0
+  echo "$miss" > "$AKHOME/uni_miss"
+  cd "$AKHOME/uni_vb"
+  for f in $(find . -name '*.cpio'); do
+    n=$((n+1)); mkdir m$n; (cd m$n && cpio -idu '*.ko' '*modules.*' < "../$f") >/dev/null 2>&1; rm -f "$f"
+  done
+  for l in $(find . -name 'modules.load*'); do
+    d=${l%/*}
+    for k in $(sed 's|.*/||' "$l" | sort -u); do
+      [ -f "$d/$k" ] && strings "$d/$k" | grep -qxFf "$AKHOME/uni_miss" || continue
+      grep -qxE "blocklist +$(echo "${k%.ko}" | sed 's/[-_]/[-_]/g')" "$d/modules.blocklist" 2>/dev/null && continue
+      all=1; [ "${l##*/}" = modules.load ] && normal=1
+      echo "$l: $k needs a hook this kernel lacks" >&2
+    done
+  done
+  cd "$AKHOME"
+  [ -z "$normal" ] || abort "  -> This zip is older than the phone's firmware and the phone would not start. Use the newest zip. Nothing was changed. Abort."
+  [ -z "$all" ] || ui_print "  -> WARNING: this zip is older than the phone's firmware. Recovery and fastbootd will not start. Use the newest zip."
+}
+
 if do_check_boot_version; then
+  uni_check_hooks
   case "$uni_compat" in
     *mediatek,*)
       uni_chip=$(echo "$uni_compat" | grep -m1 -oiE 'mediatek,mt[0-9]+' | cut -d, -f2)
@@ -1316,4 +1345,4 @@ if do_check_boot_version; then
     *) [ -n "$uni_oplus" ] || ui_print "  -> WARNING: this does not look like a OnePlus, OPPO or Realme phone. This kernel is not made for it and may not start." ;;
   esac
 fi
-rm -rf "$AKHOME/uni_vb" "$AKHOME/uni_vb.txt"
+rm -rf "$AKHOME/uni_vb" "$AKHOME/uni_vb.txt" "$AKHOME/uni_hooks" "$AKHOME/uni_miss"
