@@ -1153,6 +1153,21 @@ handle_input() {
 
 setup_ak;
 
+# The target slot's vendor_boot: its ramdisks in $AKHOME/uni_vb, the strings the guards need in uni_vb.txt.
+# It is a raw partition, so unlike the mounted modules it belongs to the right slot and is there in recovery.
+rm -rf "$AKHOME/uni_vb"; mkdir -p "$AKHOME/uni_vb"; : > "$AKHOME/uni_vb.txt"
+for uni_p in /dev/block/by-name/vendor_boot$SLOT /dev/block/bootdevice/by-name/vendor_boot$SLOT; do
+  [ -e "$uni_p" ] || continue
+  (cd "$AKHOME/uni_vb" && dd if="$uni_p" of=vb.img bs=1048576 2>/dev/null || exit
+    # magiskboot unpack exits 3 for a vendor_boot image and writes its ramdisk already decompressed.
+    magiskboot unpack vb.img; rm -f vb.img dtb
+    for r in $(find . -name '*.cpio'); do
+      if magiskboot decompress "$r" "$r.raw"; then mv -f "$r.raw" "$r"; else rm -f "$r.raw"; fi
+      strings "$r" | grep -E 'vermagic=|\.ko$|^__(tracepoint|tpstrtab)_android_' >> "$AKHOME/uni_vb.txt"
+    done) >/dev/null 2>&1
+  [ -s "$AKHOME/uni_vb.txt" ] && break
+done
+
 # Universal 6.12 guard. Runs before do_check_boot_version, which compares only X.Y.Z-androidNN, so it cannot
 # tell 6.12 GEN5 from GEN6, and nothing stops CPUs these Oryon-built kernels cannot run.
 # The zip's generation comes from its own Image. The phone's comes from the first source
@@ -1173,20 +1188,7 @@ if [ -n "$uni_img_gen" ]; then
   uni_src=boot
   if [ -z "$uni_dev_gen" ]; then
     uni_src=vendor_boot
-    for uni_vb in /dev/block/by-name/vendor_boot$SLOT /dev/block/bootdevice/by-name/vendor_boot$SLOT; do
-      [ -e "$uni_vb" ] || continue
-      rm -rf "$AKHOME/uni_vb"; mkdir -p "$AKHOME/uni_vb"
-      # magiskboot unpack exits 3 for a vendor_boot image and writes its ramdisk already decompressed.
-      uni_dev_gen=$(cd "$AKHOME/uni_vb" && dd if="$uni_vb" of=vb.img bs=1048576 2>/dev/null || exit 0
-        magiskboot unpack vb.img >/dev/null 2>&1
-        for r in $(find . -name '*.cpio'); do
-          magiskboot decompress "$r" "$r.raw" >/dev/null 2>&1 && r="$r.raw"
-          g=$(uni_gen_of "$r" "$uni_mod")
-          [ -n "$g" ] && { echo "$g"; break; }
-        done)
-      rm -rf "$AKHOME/uni_vb"
-      [ -n "$uni_dev_gen" ] && break
-    done
+    uni_dev_gen=$(uni_gen_of "$AKHOME/uni_vb.txt" "$uni_mod")
   fi
   if [ -z "$uni_dev_gen" ]; then
     uni_src=vendor_dlkm
@@ -1204,8 +1206,9 @@ fi
 
 # Sublevel of the phone's firmware kernel (uni_fw_sub 6.1 -> 157), read from its vendor modules.
 uni_fw_sub() {
-  local v=$(echo "$1" | sed 's/\./\\./g') ko s=
-  for ko in /vendor_dlkm/lib/modules/*.ko /vendor/lib/modules/*.ko; do
+  local v=$(echo "$1" | sed 's/\./\\./g') ko s
+  s=$(grep -m1 -oE "vermagic=$v\.[0-9]+" "$AKHOME/uni_vb.txt" | cut -d. -f3)
+  [ -n "$s" ] || for ko in /vendor_dlkm/lib/modules/*.ko /vendor/lib/modules/*.ko; do
     [ -f "$ko" ] || continue
     s=$(strings "$ko" 2>/dev/null | grep -m1 -oE "vermagic=$v\.[0-9]+" | cut -d. -f3)
     [ -n "$s" ] && break
@@ -1264,4 +1267,5 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.15\.[0-9]+-a
   fi
 fi
 
+rm -rf "$AKHOME/uni_vb" "$AKHOME/uni_vb.txt"
 do_check_boot_version;
