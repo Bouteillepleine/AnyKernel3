@@ -1159,6 +1159,13 @@ handle_input() {
 
 setup_ak;
 
+# SukiSU and APatch can add their KPM patch to the kernel of this zip. A kernel built for Oryon CPUs
+# (it contains the retaa instruction) crashes with that patch at boot.
+if strings "$AKHOME/Image" 2>/dev/null | grep -q '^KP1158' &&
+  [ "$(LC_ALL=C grep -c "$(printf '\377\013\137\326')" "$AKHOME/Image" 2>/dev/null)" -gt 100 ]; then
+  abort "  -> This kernel does not boot with the KPM patch. Flash the zip again without KPM. Abort.";
+fi
+
 # The target slot's vendor_boot: its ramdisks in $AKHOME/uni_vb, the strings the guards need in uni_vb.txt.
 # It is a raw partition, so unlike the mounted modules it belongs to the right slot and is there in recovery.
 rm -rf "$AKHOME/uni_vb"; mkdir -p "$AKHOME/uni_vb"; : > "$AKHOME/uni_vb.txt"
