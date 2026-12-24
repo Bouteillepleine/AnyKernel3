@@ -1295,6 +1295,15 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.10\.[0-9]+-a
     *qcom,*) ;;
     *) [ -n "$uni_raw" ] || abort "  -> ERROR: cannot read this phone's chip (/proc/device-tree/compatible). Abort." ;;
   esac
+  # Android 12 firmware (10 Pro): the charger driver opens files without the namespace this kernel asks for.
+  uni_sub=$(uni_fw_sub 5.10)
+  [ "${uni_sub:-101}" -ge 101 ] || for uni_ko in /vendor_dlkm/lib/modules/oplus_chg.ko /vendor/lib/modules/oplus_chg.ko; do
+    [ -f "$uni_ko" ] || continue
+    if strings "$uni_ko" | grep -qx 'filp_open' && ! strings "$uni_ko" | grep -q '^import_ns=VFS_internal'; then
+      abort "  -> The charger driver of this old firmware does not work with this kernel. Update the phone first. Nothing was changed. Abort."
+    fi
+    break
+  done
 fi
 
 if do_check_boot_version; then
