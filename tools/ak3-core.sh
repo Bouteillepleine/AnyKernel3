@@ -964,23 +964,29 @@ setup_ak() {
   type ${name}_attributes >/dev/null 2>&1 && ${name}_attributes;
 }
 ###
+# Unpacks the kernel of a boot image (or a bare compressed kernel) to $AKHOME/uni_kernel
+uni_unpack_kernel() {
+  local d="$AKHOME/uni_boot"
+  rm -rf "$d" "$AKHOME/uni_kernel"; mkdir -p "$d"
+  (cd "$d" && dd if="$1" of=b.img bs=1048576 && { magiskboot unpack b.img; [ -f kernel ] || magiskboot decompress b.img kernel; }) >/dev/null 2>&1
+  [ -f "$d/kernel" ] && mv -f "$d/kernel" "$AKHOME/uni_kernel"
+  rm -rf "$d"
+}
+
 # Kernel version extraction function from kernel files (raw or compressed)
 # Returns only X.X.X-androidYY, discards everything else
 extract_kernel_version() {
   local target="$1"
-  local ver_str tmpfile
+  local ver_str
 
   # Attempt 1: raw (direct strings) - single grep extracts X.X.X-androidYY directly
   ver_str=$(strings "$target" 2>/dev/null | grep -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+-android[0-9]+' -m1 | cut -d' ' -f3)
 
-  # Attempt 2: compressed kernel → magiskboot decompress then strings
+  # Attempt 2: compressed kernel (MediaTek), unpack it first
   if [ -z "$ver_str" ]; then
-    tmpfile="${target}_ak3decomp"
-    magiskboot decompress "$target" "$tmpfile" 2>/dev/null
-    if [ -f "$tmpfile" ]; then
-      ver_str=$(strings "$tmpfile" 2>/dev/null | grep -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+-android[0-9]+' -m1 | cut -d' ' -f3)
-      rm -f "$tmpfile"
-    fi
+    uni_unpack_kernel "$target"
+    ver_str=$(strings "$AKHOME/uni_kernel" 2>/dev/null | grep -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+-android[0-9]+' -m1 | cut -d' ' -f3)
+    rm -f "$AKHOME/uni_kernel"
   fi
 
   echo "$ver_str"
@@ -1095,7 +1101,7 @@ handle_input() {
     ui_print "Waiting for key release... (Auto-timeout in $TIMEOUT_LIMIT seconds)"
     KEY_RESULT="TIMEOUT"
 
-    rm -f /tmp/ak3_hit_*
+    rm -f $AKHOME/ak3_hit_*
 
     local pids=""
     for dev in $VOLUME_DEVS; do
@@ -1104,8 +1110,8 @@ handle_input() {
             getevent "$dev" 2>/dev/null | while read -r r_type r_code r_val; do
                 if [ "$r_type" = "0001" ] && [ "$r_val" = "00000000" ]; then
                     case "$r_code" in
-                        0073|73) echo "up" > "/tmp/ak3_hit_${node_num}"; break ;;
-                        0072|72) echo "down" > "/tmp/ak3_hit_${node_num}"; break ;;
+                        0073|73) echo "up" > "$AKHOME/ak3_hit_${node_num}"; break ;;
+                        0072|72) echo "down" > "$AKHOME/ak3_hit_${node_num}"; break ;;
                     esac
                 fi
             done
@@ -1121,7 +1127,7 @@ handle_input() {
 
         for dev in $VOLUME_DEVS; do
             local node_num="${dev##*event}"
-            local hit_file="/tmp/ak3_hit_${node_num}"
+            local hit_file="$AKHOME/ak3_hit_${node_num}"
 
             if [ -f "$hit_file" ]; then
                 local click_type=$(cat "$hit_file")
@@ -1141,17 +1147,32 @@ handle_input() {
         sleep 0.05
     done
 
-    echo "$KEY_RESULT" > /tmp/ak3_key_result
+    echo "$KEY_RESULT" > $AKHOME/ak3_key_result
     {
         kill -9 $pids 2>/dev/null
         killall -9 getevent 2>/dev/null
-        rm -f /tmp/ak3_hit_*
+        rm -f $AKHOME/ak3_hit_*
     } >/dev/null 2>&1
 }
 
 ### end methods
 
 setup_ak;
+
+# The target slot's vendor_boot: its ramdisks in $AKHOME/uni_vb, the strings the guards need in uni_vb.txt.
+# It is a raw partition, so unlike the mounted modules it belongs to the right slot and is there in recovery.
+rm -rf "$AKHOME/uni_vb"; mkdir -p "$AKHOME/uni_vb"; : > "$AKHOME/uni_vb.txt"
+for uni_p in /dev/block/by-name/vendor_boot$SLOT /dev/block/bootdevice/by-name/vendor_boot$SLOT; do
+  [ -e "$uni_p" ] || continue
+  (cd "$AKHOME/uni_vb" && dd if="$uni_p" of=vb.img bs=1048576 2>/dev/null || exit
+    # magiskboot unpack exits 3 for a vendor_boot image and writes its ramdisk already decompressed.
+    magiskboot unpack vb.img; rm -f vb.img dtb
+    for r in $(find . -name '*.cpio'); do
+      if magiskboot decompress "$r" "$r.raw"; then mv -f "$r.raw" "$r"; else rm -f "$r.raw"; fi
+      strings "$r" | grep -E 'vermagic=|\.ko$|^__(tracepoint|tpstrtab)_android_' >> "$AKHOME/uni_vb.txt"
+    done) >/dev/null 2>&1
+  [ -s "$AKHOME/uni_vb.txt" ] && break
+done
 
 # Universal 6.12 guard. Runs before do_check_boot_version, which compares only X.Y.Z-androidNN, so it cannot
 # tell 6.12 GEN5 from GEN6, and nothing stops CPUs these Oryon-built kernels cannot run.
@@ -1166,27 +1187,14 @@ uni_img_gen=$(uni_gen_of "$AKHOME/Image" "$uni_ver")
 if [ -n "$uni_img_gen" ]; then
   uni_dev_gen=$(uni_gen_of "$BLOCK" "$uni_ver")
   if [ -z "$uni_dev_gen" ]; then
-    magiskboot decompress "$BLOCK" "$AKHOME/uni_kernel" >/dev/null 2>&1
+    uni_unpack_kernel "$BLOCK"
     uni_dev_gen=$(uni_gen_of "$AKHOME/uni_kernel" "$uni_ver")
     rm -f "$AKHOME/uni_kernel"
   fi
   uni_src=boot
   if [ -z "$uni_dev_gen" ]; then
     uni_src=vendor_boot
-    for uni_vb in /dev/block/by-name/vendor_boot$SLOT /dev/block/bootdevice/by-name/vendor_boot$SLOT; do
-      [ -e "$uni_vb" ] || continue
-      rm -rf "$AKHOME/uni_vb"; mkdir -p "$AKHOME/uni_vb"
-      # magiskboot unpack exits 3 for a vendor_boot image and writes its ramdisk already decompressed.
-      uni_dev_gen=$(cd "$AKHOME/uni_vb" && dd if="$uni_vb" of=vb.img bs=1048576 2>/dev/null || exit 0
-        magiskboot unpack vb.img >/dev/null 2>&1
-        for r in $(find . -name '*.cpio'); do
-          magiskboot decompress "$r" "$r.raw" >/dev/null 2>&1 && r="$r.raw"
-          g=$(uni_gen_of "$r" "$uni_mod")
-          [ -n "$g" ] && { echo "$g"; break; }
-        done)
-      rm -rf "$AKHOME/uni_vb"
-      [ -n "$uni_dev_gen" ] && break
-    done
+    uni_dev_gen=$(uni_gen_of "$AKHOME/uni_vb.txt" "$uni_mod")
   fi
   if [ -z "$uni_dev_gen" ]; then
     uni_src=vendor_dlkm
@@ -1204,8 +1212,9 @@ fi
 
 # Sublevel of the phone's firmware kernel (uni_fw_sub 6.1 -> 157), read from its vendor modules.
 uni_fw_sub() {
-  local v=$(echo "$1" | sed 's/\./\\./g') ko s=
-  for ko in /vendor_dlkm/lib/modules/*.ko /vendor/lib/modules/*.ko; do
+  local v=$(echo "$1" | sed 's/\./\\./g') ko s
+  s=$(grep -m1 -oE "vermagic=$v\.[0-9]+" "$AKHOME/uni_vb.txt" | cut -d. -f3)
+  [ -n "$s" ] || for ko in /vendor_dlkm/lib/modules/*.ko /vendor/lib/modules/*.ko; do
     [ -f "$ko" ] || continue
     s=$(strings "$ko" 2>/dev/null | grep -m1 -oE "vermagic=$v\.[0-9]+" | cut -d. -f3)
     [ -n "$s" ] && break
@@ -1241,6 +1250,12 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 6\.1\.[0-9]+-an
     [ "$uni_sub" -ge 157 ] || abort "  -> This MediaTek firmware runs 6.1.$uni_sub; this kernel needs 6.1.157 or newer firmware (e.g. not Nord CE6 Lite). Abort."
     # Nord CE5 A17 IN runs 6.1.172; this kernel carries the .172 module exports it needs.
     if [ "$uni_sub" = 172 ]; then uni_allow_dev_kver=6.1.172; fi
+    # Realme 16 Pro on 6.1.172: a first-stage module needs three workqueue exports. A name found once is only
+    # in the debug info, found twice it is exported.
+    if grep -qx 'oplus_wq_dynamic_priority\.ko' "$AKHOME/uni_vb.txt" &&
+       [ "$(strings "$AKHOME/Image" | grep -cxE '(alloc|apply|free)_workqueue_attrs')" -lt 6 ]; then
+      abort "  -> This phone does not start with this kernel on its current firmware (e.g. Realme 16 Pro on 6.1.172). Nothing was changed. Abort."
+    fi
   fi
   # Qualcomm firmware below 6.1.118 (A14 and early A15) loads a first-stage binder module that
   # needs vendor hooks this kernel lacks, and some of it uses other page flags.
@@ -1264,4 +1279,70 @@ if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.15\.[0-9]+-a
   fi
 fi
 
-do_check_boot_version;
+uni_compat=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null)
+uni_oplus=
+if grep -qE 'oplus_[^/]*\.ko$' "$AKHOME/uni_vb.txt" || ls /vendor_dlkm/lib/modules/oplus_*.ko /vendor/lib/modules/oplus_*.ko 2>/dev/null | grep -q .; then uni_oplus=1; fi
+uni_raw=$(strings "$BLOCK" 2>/dev/null | grep -m1 -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+-android[0-9]+')
+
+# Phones with a compressed kernel in boot: only our brands. Pixel, Samsung, Xiaomi and others stay refused.
+[ -n "$uni_raw" ] || [ -n "$uni_oplus" ] || abort "  -> ERROR: cannot confirm that this is a OnePlus, OPPO or Realme phone. Abort."
+
+# Universal 5.10 guard.
+if strings "$AKHOME/Image" 2>/dev/null | grep -qE 'Linux version 5\.10\.[0-9]+-android12'; then
+  # The stock MediaTek 5.10 kernels write /data with 48-byte f2fs inode extras; ours reads 36 at most.
+  case "$uni_compat" in
+    *mediatek,*) abort "  -> This kernel cannot read the data on MediaTek phones, Android would not start. Nothing was changed. Abort." ;;
+    *qcom,*) ;;
+    *) [ -n "$uni_raw" ] || abort "  -> ERROR: cannot read this phone's chip (/proc/device-tree/compatible). Abort." ;;
+  esac
+  # Android 12 firmware (10 Pro): the charger driver opens files without the namespace this kernel asks for.
+  uni_sub=$(uni_fw_sub 5.10)
+  [ "${uni_sub:-101}" -ge 101 ] || for uni_ko in /vendor_dlkm/lib/modules/oplus_chg.ko /vendor/lib/modules/oplus_chg.ko; do
+    [ -f "$uni_ko" ] || continue
+    if strings "$uni_ko" | grep -qx 'filp_open' && ! strings "$uni_ko" | grep -q '^import_ns=VFS_internal'; then
+      abort "  -> The charger driver of this old firmware does not work with this kernel. Update the phone first. Nothing was changed. Abort."
+    fi
+    break
+  done
+fi
+
+# New firmware can keep the kernel version and still need hooks an older zip lacks. A first-stage module that does
+# not load stops the boot; one from the recovery list only stops recovery and fastbootd.
+uni_check_hooks() {
+  local miss l d f k n=0 all= normal=
+  strings "$AKHOME/Image" | grep -xE '__tracepoint_android_[a-z0-9_]+' > "$AKHOME/uni_hooks"
+  [ -s "$AKHOME/uni_hooks" ] || return 0
+  sed -n 's/^__tpstrtab_android_/__tracepoint_android_/p' "$AKHOME/uni_vb.txt" >> "$AKHOME/uni_hooks"
+  miss=$(grep -xE '__tracepoint_android_[a-z0-9_]+' "$AKHOME/uni_vb.txt" | sort -u | grep -vxFf "$AKHOME/uni_hooks")
+  [ -n "$miss" ] || return 0
+  echo "$miss" > "$AKHOME/uni_miss"
+  cd "$AKHOME/uni_vb"
+  for f in $(find . -name '*.cpio'); do
+    n=$((n+1)); mkdir m$n; (cd m$n && cpio -idu '*.ko' '*modules.*' < "../$f") >/dev/null 2>&1; rm -f "$f"
+  done
+  for l in $(find . -name 'modules.load*'); do
+    d=${l%/*}
+    for k in $(sed 's|.*/||' "$l" | sort -u); do
+      [ -f "$d/$k" ] && strings "$d/$k" | grep -qxFf "$AKHOME/uni_miss" || continue
+      grep -qxE "blocklist +$(echo "${k%.ko}" | sed 's/[-_]/[-_]/g')" "$d/modules.blocklist" 2>/dev/null && continue
+      all=1; [ "${l##*/}" = modules.load ] && normal=1
+      echo "$l: $k needs a hook this kernel lacks" >&2
+    done
+  done
+  cd "$AKHOME"
+  [ -z "$normal" ] || abort "  -> This zip is older than the phone's firmware and the phone would not start. Use the newest zip. Nothing was changed. Abort."
+  [ -z "$all" ] || ui_print "  -> WARNING: this zip is older than the phone's firmware. Recovery and fastbootd will not start. Use the newest zip."
+}
+
+if do_check_boot_version; then
+  uni_check_hooks
+  case "$uni_compat" in
+    *mediatek,*)
+      uni_chip=$(echo "$uni_compat" | grep -m1 -oiE 'mediatek,mt[0-9]+' | cut -d, -f2)
+      ui_print "  -> WARNING: nobody has tested this kernel on this chip yet (${uni_chip:-MediaTek}). The phone may not start."
+      ui_print "  -> If it does not: fastboot flash boot with your stock boot.img. Do not wipe data."
+    ;;
+    *) [ -n "$uni_oplus" ] || ui_print "  -> WARNING: this does not look like a OnePlus, OPPO or Realme phone. This kernel is not made for it and may not start." ;;
+  esac
+fi
+rm -rf "$AKHOME/uni_vb" "$AKHOME/uni_vb.txt" "$AKHOME/uni_hooks" "$AKHOME/uni_miss"
