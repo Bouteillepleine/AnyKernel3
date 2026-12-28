@@ -70,7 +70,7 @@ if [ -d /data/adb/magisk ] || [ -f /sbin/.magisk ]; then
         "KEY_VOLUMEUP")
             ui_print "You Have Selected To Exit The Script, The Installation Has Been Safely Terminated"
             ui_print " You Chose To Exit, Installation Aborted Safely"
-            exit 0
+            exit 1
             ;;
         "KEY_VOLUMEDOWN")
             ui_print "You Have Chosen To Continue The Installation. Please Be Aware Of The Risks"
