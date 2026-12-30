@@ -984,6 +984,9 @@ extract_kernel_version() {
     fi
   fi
 
+  # A custom ROM can name its kernel without the Android branch
+  [ -n "$ver_str" ] || ver_str=$(strings "$target" 2>/dev/null | grep -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+' -m1 | cut -d' ' -f3)
+
   echo "$ver_str"
 }
 
@@ -1047,6 +1050,13 @@ do_check_boot_version() {
 
   ui_print "  -> Image  : $new_ver"
   ui_print "  -> Device : $dev_ver"
+
+  # Without the Android branch it is a custom ROM's kernel with its own patch level: only the series has to match
+  if [ "$dev_ver" = "$dev_kver" ]; then
+    [ "${new_kver%.*}" = "${dev_kver%.*}" ] || abort "  -> MISMATCH Kernel version: Image=$new_kver | Device=$dev_kver. Abort."
+    ui_print "  -> Kernel version: custom ROM kernel, both are ${new_kver%.*}"
+    return 0
+  fi
 
   # Check 1: android branch must be exactly equal
   if [ "$new_abranch" != "$dev_abranch" ]; then
